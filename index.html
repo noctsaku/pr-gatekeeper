@@ -1,0 +1,765 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PR Gatekeeper — template and gate that can never drift</title>
+<meta name="description" content="100% local PR gatekeeper for solo and small repos: one config generates your PR template, a safe pull_request_target gate workflow, and a simulator verdict — linked issue, real proof of testing, checklist, title sanity. Nothing leaves your browser.">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #0b1020; color: #e6e9f5; }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 28px 18px 60px; }
+  h1 { font-size: 30px; margin: 0 0 6px; }
+  .sub { color: #a7b0d0; margin: 0 0 18px; line-height: 1.5; }
+  .local { background: #0f2a1e; border: 1px solid #1f6f4a; color: #b9f0d4; border-radius: 10px; padding: 10px 14px; font-size: 14px; margin-bottom: 18px; }
+  .card { background: #121a33; border: 1px solid #24305a; border-radius: 14px; padding: 16px; margin-bottom: 16px; }
+  label { font-weight: 600; display: block; margin-bottom: 8px; }
+  textarea, input[type=text], input[type=number], select { width: 100%; background: #0b1020; color: #e6e9f5; border: 1px solid #2b3a6b; border-radius: 10px; padding: 10px; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+  textarea { min-height: 200px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 640px) { .grid { grid-template-columns: 1fr; } }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; align-items: center; }
+  button { background: #3b5bdb; color: #fff; border: 0; border-radius: 9px; padding: 10px 16px; font-weight: 600; cursor: pointer; }
+  button.secondary { background: #1c2747; color: #cdd6f4; border: 1px solid #2b3a6b; }
+  button:hover { filter: brightness(1.12); }
+  .toggles label { font-weight: 400; display: flex; gap: 8px; align-items: center; margin-bottom: 6px; font-size: 14px; }
+  .verdict { font-size: 18px; font-weight: 800; margin-bottom: 10px; }
+  .verdict.pass { color: #69db7c; } .verdict.fail { color: #ff8787; }
+  .check { border: 1px solid #24305a; border-left: 5px solid #3b5bdb; border-radius: 10px; padding: 10px 14px; margin-bottom: 8px; background: #0e1530; font-size: 14px; line-height: 1.5; }
+  .check.pass { border-left-color: #2f9e44; } .check.fail { border-left-color: #e0314f; } .check.warn { border-left-color: #d8c400; }
+  .check b { display: block; margin-bottom: 2px; }
+  .exempt { color: #ffd8a8; font-size: 13px; }
+  pre.out { background: #0b1020; border: 1px solid #2b3a6b; border-radius: 10px; padding: 12px; overflow-x: auto; font-size: 12.5px; line-height: 1.5; white-space: pre; max-height: 420px; overflow-y: auto; }
+  .tabs button { margin-right: 6px; }
+  footer { color: #8b96bd; font-size: 13px; margin-top: 26px; line-height: 1.6; }
+  footer a { color: #7aa2ff; }
+  code { background: #1c2747; padding: 1px 5px; border-radius: 5px; font-size: 12.5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🚪 PR Gatekeeper</h1>
+  <p class="sub">Most PR gates fail the same way: the <strong>template</strong> asks for one thing, the <strong>workflow</strong> enforces another, authors get failed for things nobody asked — and the gate gets deleted. PR Gatekeeper generates <strong>both from one config</strong>, plus a simulator so you can see exactly how any PR would be judged <em>before</em> the gate touches a real pull request. The gates: a linked open issue (resolved via the API, never a body regex alone), <strong>real proof of testing</strong> (an empty or placeholder test section fails), a completed checklist, and a sane title — with visible exemptions for bots, docs-only PRs, and a skip label.</p>
+  <div class="local">🔒 <strong>100% local.</strong> Your PR text is judged in this tab only — no uploads, no network calls with your content, no token input anywhere. The generated workflow reads API metadata only and never checks out PR code.</div>
+
+  <div class="card">
+    <label for="title">PR title</label>
+    <input type="text" id="title" placeholder="Fix login redirect loop on expired sessions">
+    <div style="height:12px"></div>
+    <label for="body">PR description (markdown)</label>
+    <textarea id="body" placeholder="Fixes #123&#10;&#10;## Test plan&#10;&#10;Ran npm test — 48/48 pass.&#10;&#10;## Checklist&#10;&#10;- [x] I linked the issue this PR closes"></textarea>
+    <div style="height:12px"></div>
+    <div class="grid">
+      <div><label for="labels">Labels (comma separated)</label><input type="text" id="labels" placeholder="bug, no-issue"></div>
+      <div><label for="files">Changed files, one per line as path +lines -lines</label><textarea id="files" style="min-height:64px" placeholder="src/auth.js +34 -12&#10;README.md +3 -1"></textarea></div>
+      <div><label for="authorType">Author</label><select id="authorType"><option value="human">Human</option><option value="bot">Bot (Dependabot / Renovate)</option></select></div>
+      <div><label for="prNumber">PR number (optional)</label><input type="number" id="prNumber" placeholder="124"></div>
+    </div>
+    <div class="row">
+      <button id="run">Judge this PR</button>
+      <button class="secondary" id="sampleClean">Sample: clean PR</button>
+      <button class="secondary" id="sampleMessy">Sample: messy PR</button>
+      <label style="font-weight:400;display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="isDraft"> Draft PR</label>
+    </div>
+  </div>
+
+  <div class="card">
+    <label>Gate configuration — one config drives the simulator, the workflow, and the template</label>
+    <div class="toggles">
+      <label><input type="checkbox" id="cfgLinked" checked> Require a linked issue (closing keyword in the description)</label>
+      <label><input type="checkbox" id="cfgOpen" checked> …and the linked issue must still be open (workflow verifies via API)</label>
+      <label><input type="checkbox" id="cfgTest" checked> Require real proof of testing (empty/placeholder test section fails)</label>
+      <label><input type="checkbox" id="cfgChecklist" checked> Require a completed checklist</label>
+      <label><input type="checkbox" id="cfgTitle" checked> Require a sane title (no GitHub defaults, no WIP on ready PRs)</label>
+    </div>
+    <div class="grid" style="margin-top:10px">
+      <div><label for="cfgSkip">Skip label name</label><input type="text" id="cfgSkip" value="no-issue"></div>
+      <div><label for="cfgSize">Size advisory threshold, changed lines (0 = off)</label><input type="number" id="cfgSize" value="800"></div>
+    </div>
+  </div>
+
+  <div class="card" id="resultCard" style="display:none">
+    <div class="verdict" id="verdict"></div>
+    <div id="checks"></div>
+    <div id="exemptions"></div>
+  </div>
+
+  <div class="card">
+    <label>Commit-ready pack (regenerated from the config above)</label>
+    <div class="row tabs">
+      <button class="secondary" data-tab="workflow">.github/workflows/pr-gatekeeper.yml</button>
+      <button class="secondary" data-tab="template">.github/pull_request_template.md</button>
+      <button class="secondary" data-tab="setupNote">PR-GATEKEEPER.md</button>
+    </div>
+    <pre class="out" id="packOut"></pre>
+    <div class="row">
+      <button id="download">Download this file</button>
+      <button class="secondary" id="copy">Copy</button>
+    </div>
+    <p class="sub" style="margin-top:10px">The workflow uses <code>pull_request_target</code> only so it can comment on fork PRs — it has <strong>no checkout step</strong> and requests only <code>pull-requests: write</code> + <code>issues: read</code>. Checking out PR-head code there would be the classic "pwn request"; the generated file carries that warning at the top. One deduped comment per PR, updated in place. If GitHub's API is down, the linked-issue check warns and passes instead of blocking every merge.</p>
+  </div>
+
+  <footer>
+    PR Gatekeeper covers the standard three-gate setup for solo and small repos. Need only the linked-issue check? <a href="https://github.com/nearform-actions/github-action-check-linked-issues">nearform's action</a> does that one job well. Need arbitrary custom rules in code? <a href="https://danger.systems/">Danger</a> is the right tool. PR Gatekeeper's one idea: the template, the gate, and the exemptions come from a single config, so they cannot drift. MIT licensed. Source + CLI: <a href="https://github.com/noctsaku/pr-gatekeeper">github.com/noctsaku/pr-gatekeeper</a>.
+  </footer>
+</div>
+
+<script>
+const GITHUB_SCRIPT_SHA = "f28e40c7f34bde8b3046d885e986cb6290c5673b"; // actions/github-script v7, resolved 2026-12-20 via: gh api repos/actions/github-script/commits/v7 --jq .sha
+
+const DEFAULT_CONFIG = {
+  requireLinkedIssue: true,
+  requireTestProof: true,
+  requireChecklist: true,
+  requireTitleSanity: true,
+  requireOpenIssue: true,
+  botExemptFromTestProof: true,
+  docsOnlyExemptFromTestProof: true,
+  skipLabel: "no-issue",
+  testProofHeadings: ["Test plan", "Testing", "How to test", "Verification", "Test report"],
+  sizeThreshold: 800, // additions+deletions; advisory only. 0 disables.
+  checklistItems: [
+    "I linked the issue this PR closes (or explained why there is none)",
+    "I described how I tested this change",
+    "My change does not include secrets, tokens, or keystores",
+  ],
+};
+
+const CLOSING_KEYWORDS = ["close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved"];
+
+// ---------- markdown-subset helpers ----------
+
+// Remove fenced code blocks (``` or ~~~), returning the remaining text.
+// Fence contents are returned separately because a pasted command-output
+// block inside a test-plan section IS valid proof of testing.
+function splitFences(text) {
+  const lines = String(text || "").split(/\r?\n/);
+  const outside = [];
+  const fences = []; // { startLine, content }
+  let inFence = false;
+  let fenceMarker = "";
+  let current = null;
+  lines.forEach((line, i) => {
+    const m = line.match(/^\s*(```+|~~~+)/);
+    if (m) {
+      if (!inFence) {
+        inFence = true;
+        fenceMarker = m[1][0];
+        current = { startLine: i, content: [] };
+        outside.push("");
+      } else if (m[1][0] === fenceMarker) {
+        inFence = false;
+        fences.push({ startLine: current.startLine, content: current.content.join("\n") });
+        current = null;
+        outside.push("");
+      } else if (current) {
+        current.content.push(line);
+        outside.push("");
+      }
+      return;
+    }
+    if (inFence) {
+      current.content.push(line);
+      outside.push("");
+    } else {
+      outside.push(line);
+    }
+  });
+  if (inFence && current) fences.push({ startLine: current.startLine, content: current.content.join("\n") });
+  return { outside: outside.join("\n"), fences };
+}
+
+function stripHtmlComments(text) {
+  return String(text || "").replace(/<!--[\s\S]*?-->/g, "");
+}
+
+function stripBlockquotes(text) {
+  return String(text || "")
+    .split(/\r?\n/)
+    .filter((l) => !/^\s*>/.test(l))
+    .join("\n");
+}
+
+function stripInlineCode(text) {
+  return String(text || "").replace(/`[^`\n]*`/g, " ");
+}
+
+// Text that counts for closing keywords: no fences, no quotes, no comments,
+// no inline code (a keyword quoted from the template must not pass the gate).
+function keywordSearchText(body) {
+  const { outside } = splitFences(body);
+  return stripInlineCode(stripBlockquotes(stripHtmlComments(outside)));
+}
+
+function findClosingReferences(body) {
+  const text = keywordSearchText(body);
+  const refs = [];
+  const re = new RegExp(
+    "\\b(" + CLOSING_KEYWORDS.join("|") + ")\\s*:?\\s+(?:([\\w.-]+)\\/([\\w.-]+))?#(\\d+)\\b",
+    "gi"
+  );
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    refs.push({
+      keyword: m[1],
+      owner: m[2] || null,
+      repo: m[3] || null,
+      number: parseInt(m[4], 10),
+      raw: m[0],
+    });
+  }
+  return refs;
+}
+
+// ---------- sections ----------
+
+function findSection(body, headings) {
+  const lines = String(body || "").split(/\r?\n/);
+  const wanted = headings.map((h) => h.toLowerCase());
+  let start = -1;
+  let startLevel = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const hm = line.match(/^(#{1,6})\s+(.+?)\s*#*\s*$/);
+    const bm = line.match(/^\s*\*\*(.+?)\*\*:?\s*$/);
+    const title = hm ? hm[2] : bm ? bm[1] : null;
+    if (title && wanted.includes(title.trim().toLowerCase().replace(/:$/, ""))) {
+      start = i;
+      startLevel = hm ? hm[1].length : 2;
+      break;
+    }
+  }
+  if (start === -1) return null;
+  const content = [];
+  for (let i = start + 1; i < lines.length; i++) {
+    const hm = lines[i].match(/^(#{1,6})\s+/);
+    if (hm && hm[1].length <= startLevel) break;
+    content.push(lines[i]);
+  }
+  return { heading: lines[start].trim(), text: content.join("\n"), startLine: start };
+}
+
+const PLACEHOLDER_PATTERNS = [
+  /describe how you tested/i,
+  /how (did|do) you test/i,
+  /replace (this|with)/i,
+  /^\s*(todo|tbd|xxx+|n\/a\s*$)/i,
+  /e\.g\./i,
+  /^\s*[-*]\s*$/,
+  /^\s*[-*]\s*\[[ xX]\]\s*$/,
+  /^\s*\[[ xX]\]\s*$/,
+  /^\s*\(.*\)\s*$/,
+];
+
+function meaningfulTestLines(sectionText) {
+  const noComments = stripHtmlComments(sectionText);
+  const { outside, fences } = splitFences(noComments);
+  const lines = outside.split(/\r?\n/);
+  const real = [];
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    // A ticked checkbox with words after it can be real proof; bare boxes cannot.
+    const withoutBox = line.replace(/^[-*]\s*\[[ xX]\]\s*/, "").trim();
+    if (!withoutBox) continue;
+    if (PLACEHOLDER_PATTERNS.some((p) => p.test(line))) continue;
+    // "N/A: docs only, no behaviour change" counts when a reason follows.
+    const na = withoutBox.match(/^n\/a\b[:\-—]?\s*(.*)$/i);
+    if (na) {
+      if (na[1].trim().length >= 8) real.push(withoutBox);
+      continue;
+    }
+    if (/^(tested|works|done|ok|passed|yes)\.?$/i.test(withoutBox)) continue;
+    if (withoutBox.length >= 12) real.push(withoutBox);
+  }
+  // A pasted command / output block inside the section is real proof.
+  const fenceProof = fences.some((f) => f.content.trim().length >= 10);
+  return { lines: real, fenceProof };
+}
+
+// ---------- checklist ----------
+
+function parseChecklist(body) {
+  const { outside } = splitFences(body);
+  const text = stripHtmlComments(outside);
+  const items = [];
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.match(/^\s*[-*]\s*\[([ xX])\]\s*(.*)$/);
+    if (!m) continue;
+    const ticked = m[1].toLowerCase() === "x";
+    const rawText = m[2].trim();
+    // Struck through with a reason: ~~item~~ because ... counts as handled.
+    const struck = rawText.match(/^~~(.+?)~~\s*(.*)$/);
+    const struckWithReason = Boolean(struck && struck[2].trim().length >= 3);
+    items.push({
+      text: struck ? struck[1].trim() : rawText,
+      ticked,
+      struckWithReason,
+      satisfied: ticked || struckWithReason,
+    });
+  }
+  return items;
+}
+
+// ---------- file classification ----------
+
+const DOCS_RE = /(^|\/)(docs?\/|.*\.(md|mdx|txt|rst|adoc)$|LICENSE|CHANGELOG|CONTRIBUTING|CODE_OF_CONDUCT)/i;
+
+function isDocsOnly(files) {
+  if (!files || files.length === 0) return false;
+  return files.every((f) => DOCS_RE.test(typeof f === "string" ? f : f.path || ""));
+}
+
+function totalSize(files) {
+  if (!files) return 0;
+  return files.reduce((sum, f) => {
+    if (typeof f === "string") return sum;
+    return sum + (Number(f.additions) || 0) + (Number(f.deletions) || 0);
+  }, 0);
+}
+
+// ---------- the gate ----------
+
+function evaluatePR(pr, config) {
+  const cfg = Object.assign({}, DEFAULT_CONFIG, config || {});
+  const labels = (pr.labels || []).map((l) => String(l).trim().toLowerCase());
+  const hasSkipLabel = labels.includes(String(cfg.skipLabel).toLowerCase());
+  const isBot = pr.authorType === "bot" || /\[bot\]$/i.test(pr.author || "");
+  const docsOnly = isDocsOnly(pr.files);
+  const checks = [];
+  const exemptions = [];
+
+  // 1) Linked issue
+  if (cfg.requireLinkedIssue) {
+    if (hasSkipLabel) {
+      exemptions.push(`Skip label "${cfg.skipLabel}" is present, so the linked-issue check is waived.`);
+      checks.push({ id: "linked-issue", name: "Linked issue", status: "pass", exempt: true, message: `Waived by the "${cfg.skipLabel}" label. Remove the label if an issue should be linked.` });
+    } else {
+      const refs = findClosingReferences(pr.body).filter(
+        (r) => !(r.owner === null && pr.prNumber != null && r.number === Number(pr.prNumber))
+      );
+      if (refs.length === 0) {
+        checks.push({ id: "linked-issue", name: "Linked issue", status: "fail", message: "No closing keyword found in the description. Add `Fixes #<issue>` (or Closes/Resolves) to the PR description — sidebar links and comments do not count, and keywords inside code blocks are ignored." });
+      } else if (cfg.requireOpenIssue && pr.issueStates) {
+        const open = refs.filter((r) => pr.issueStates[r.number] === "open");
+        const known = refs.filter((r) => pr.issueStates[r.number] != null);
+        if (open.length > 0) {
+          checks.push({ id: "linked-issue", name: "Linked issue", status: "pass", message: `Linked open issue: ${open.map((r) => "#" + r.number).join(", ")}.` });
+        } else if (known.length > 0) {
+          checks.push({ id: "linked-issue", name: "Linked issue", status: "fail", message: `The linked issue (${known.map((r) => "#" + r.number).join(", ")}) is already closed. Link the open issue this PR actually fixes, or apply the "${cfg.skipLabel}" label.` });
+        } else {
+          checks.push({ id: "linked-issue", name: "Linked issue", status: "warn", message: `Closing keyword found (${refs.map((r) => r.raw).join(", ")}); the workflow will confirm the issue exists and is open via the GitHub API.` });
+        }
+      } else {
+        checks.push({ id: "linked-issue", name: "Linked issue", status: "pass", message: `Closing keyword found: ${refs.map((r) => r.raw).join(", ")}. The workflow confirms the issue is open via the GitHub API.` });
+      }
+    }
+  }
+
+  // 2) Proof of testing
+  if (cfg.requireTestProof) {
+    if (hasSkipLabel) {
+      exemptions.push(`Skip label "${cfg.skipLabel}" is present, so proof of testing is waived.`);
+      checks.push({ id: "test-proof", name: "Proof of testing", status: "pass", exempt: true, message: `Waived by the "${cfg.skipLabel}" label.` });
+    } else if (isBot && cfg.botExemptFromTestProof) {
+      exemptions.push("Bot author (e.g. Dependabot/Renovate), so proof of testing is waived.");
+      checks.push({ id: "test-proof", name: "Proof of testing", status: "pass", exempt: true, message: "Waived for bot authors — CI results are the proof for dependency bumps." });
+    } else if (docsOnly && cfg.docsOnlyExemptFromTestProof) {
+      exemptions.push("Docs-only change, so proof of testing is waived.");
+      checks.push({ id: "test-proof", name: "Proof of testing", status: "pass", exempt: true, message: "Waived: every changed file is documentation." });
+    } else {
+      const section = findSection(pr.body, cfg.testProofHeadings);
+      if (!section) {
+        checks.push({ id: "test-proof", name: "Proof of testing", status: "fail", message: `No test section found. Add a "## ${cfg.testProofHeadings[0]}" section describing what you ran and what you saw (a pasted command + output works).` });
+      } else {
+        const { lines, fenceProof } = meaningfulTestLines(section.text);
+        if (lines.length > 0 || fenceProof) {
+          checks.push({ id: "test-proof", name: "Proof of testing", status: "pass", message: fenceProof && lines.length === 0 ? "Test section contains a pasted command/output block." : `Test section has real content: "${lines[0].slice(0, 80)}${lines[0].length > 80 ? "…" : ""}"` });
+        } else {
+          checks.push({ id: "test-proof", name: "Proof of testing", status: "fail", message: `The "${section.heading.replace(/^#+\s*/, "")}" section exists but holds no real proof yet (empty, placeholder text, or ticked boxes with nothing written). Write the command you ran and its result, or "N/A: <reason>".` });
+        }
+      }
+    }
+  }
+
+  // 3) Checklist
+  if (cfg.requireChecklist) {
+    const items = parseChecklist(pr.body);
+    if (items.length === 0) {
+      checks.push({ id: "checklist", name: "Checklist", status: "warn", message: "No checklist found in the description. The generated PR template includes one — starting from the template keeps this check meaningful." });
+    } else {
+      const open = items.filter((i) => !i.satisfied);
+      if (open.length === 0) {
+        checks.push({ id: "checklist", name: "Checklist", status: "pass", message: `All ${items.length} checklist item(s) ticked or struck through with a reason.` });
+      } else {
+        checks.push({ id: "checklist", name: "Checklist", status: "fail", message: `Unticked checklist item(s): ${open.map((i) => `"${i.text}"`).join("; ")}. Tick each one, or strike it through with a reason like ~~item~~ not applicable because …` });
+      }
+    }
+  }
+
+  // 4) Title sanity
+  if (cfg.requireTitleSanity) {
+    const title = String(pr.title || "").trim();
+    const defaultTitle = /^(update|create|delete|rename)\s+\S+\.\w+$/i.test(title) || /^(add files via upload|initial commit|create \S+)$/i.test(title);
+    const wip = /\bwip\b|\[draft\]|do not merge|dnm\b/i.test(title);
+    if (!title || title.length < 10) {
+      checks.push({ id: "title", name: "Title", status: "fail", message: "The title is too short to review against. Say what changed and why, e.g. \"Fix login redirect loop on expired sessions\"." });
+    } else if (defaultTitle) {
+      checks.push({ id: "title", name: "Title", status: "fail", message: `"${title}" is GitHub's default title. Replace it with what this PR actually does.` });
+    } else if (wip && !pr.isDraft) {
+      checks.push({ id: "title", name: "Title", status: "fail", message: "The title still carries a WIP/DNM marker but the PR is marked ready for review. Remove the marker, or convert the PR back to draft." });
+    } else if (wip && pr.isDraft) {
+      checks.push({ id: "title", name: "Title", status: "warn", message: "WIP marker on a draft PR — fine for now; the gate will require removing it before review." });
+    } else {
+      checks.push({ id: "title", name: "Title", status: "pass", message: "Title describes the change." });
+    }
+  }
+
+  // 5) Size (advisory only, never a hard fail)
+  if (cfg.sizeThreshold > 0) {
+    const size = totalSize(pr.files);
+    if (size > cfg.sizeThreshold) {
+      checks.push({ id: "size", name: "Size (advisory)", status: "warn", message: `This PR changes ${size} lines (threshold ${cfg.sizeThreshold}). Advisory only — consider splitting it so review stays sharp. This never blocks merging.` });
+    } else if (size > 0) {
+      checks.push({ id: "size", name: "Size (advisory)", status: "pass", message: `${size} changed lines, within the ${cfg.sizeThreshold}-line advisory threshold.` });
+    }
+  }
+
+  const failed = checks.filter((c) => c.status === "fail");
+  return {
+    verdict: failed.length === 0 ? "pass" : "fail",
+    checks,
+    exemptions,
+    failedCount: failed.length,
+  };
+}
+
+// ---------- generators (same config → workflow + template + setup note) ----------
+
+function gateScript(cfg) {
+  const embedded = JSON.stringify({
+    requireLinkedIssue: cfg.requireLinkedIssue,
+    requireTestProof: cfg.requireTestProof,
+    requireChecklist: cfg.requireChecklist,
+    requireTitleSanity: cfg.requireTitleSanity,
+    requireOpenIssue: cfg.requireOpenIssue,
+    botExemptFromTestProof: cfg.botExemptFromTestProof,
+    docsOnlyExemptFromTestProof: cfg.docsOnlyExemptFromTestProof,
+    skipLabel: cfg.skipLabel,
+    testProofHeadings: cfg.testProofHeadings,
+    sizeThreshold: cfg.sizeThreshold,
+  }, null, 2);
+  return [
+    "const CFG = " + embedded + ";",
+    "const MARKER = '<!-- pr-gatekeeper -->';",
+    "const pr = context.payload.pull_request;",
+    "const body = pr.body || '';",
+    "const labels = (pr.labels || []).map(l => l.name.toLowerCase());",
+    "const hasSkip = labels.includes(CFG.skipLabel.toLowerCase());",
+    "const isBot = pr.user.type === 'Bot' || /\\[bot\\]$/.test(pr.user.login);",
+    "const failures = [];",
+    "const notes = [];",
+    "",
+    "// Files (names only) for the docs-only exemption + size advisory.",
+    "let files = [];",
+    "try {",
+    "  files = await github.paginate(github.rest.pulls.listFiles, { owner: context.repo.owner, repo: context.repo.repo, pull_number: pr.number, per_page: 100 });",
+    "} catch (e) { notes.push('Could not list changed files (' + e.message + '); size/docs checks skipped.'); }",
+    "const docsOnly = files.length > 0 && files.every(f => /(^|\\/)(docs?\\/|.*\\.(md|mdx|txt|rst|adoc)$|LICENSE|CHANGELOG)/i.test(f.filename));",
+    "",
+    "// 1) Linked issue — resolved through the API, never a body regex alone.",
+    "//    closingIssuesReferences only counts closing keywords in the description,",
+    "//    so code-fence examples and sidebar links cannot fake a pass.",
+    "if (CFG.requireLinkedIssue && !hasSkip) {",
+    "  try {",
+    "    const q = `query($o:String!,$r:String!,$n:Int!){ repository(owner:$o,name:$r){ pullRequest(number:$n){ closingIssuesReferences(first:10){ nodes{ number state } } } } }`;",
+    "    const res = await github.graphql(q, { o: context.repo.owner, r: context.repo.repo, n: pr.number });",
+    "    const nodes = res.repository.pullRequest.closingIssuesReferences.nodes;",
+    "    if (nodes.length === 0) failures.push('No linked issue. Add `Fixes #<issue>` to the PR **description** — sidebar links and comments do not count.');",
+    "    else if (CFG.requireOpenIssue && !nodes.some(i => i.state === 'OPEN')) failures.push('The linked issue is already closed. Link the open issue this PR fixes, or apply the `' + CFG.skipLabel + '` label.');",
+    "  } catch (e) {",
+    "    // Fail open: a GitHub API outage must not block every merge.",
+    "    notes.push('Linked-issue lookup failed (' + e.message + '); passing this check for now — re-run when the API recovers.');",
+    "  }",
+    "}",
+    "",
+    "// 2) Proof of testing — the section must contain real content.",
+    "if (CFG.requireTestProof && !hasSkip && !(isBot && CFG.botExemptFromTestProof) && !(docsOnly && CFG.docsOnlyExemptFromTestProof)) {",
+    "  const lines = body.split(/\\r?\\n/);",
+    "  const wanted = CFG.testProofHeadings.map(h => h.toLowerCase());",
+    "  let start = -1, level = 2;",
+    "  for (let i = 0; i < lines.length; i++) { const m = lines[i].match(/^(#{1,6})\\s+(.+?)\\s*#*\\s*$/); if (m && wanted.includes(m[2].trim().toLowerCase())) { start = i; level = m[1].length; break; } }",
+    "  if (start === -1) failures.push('No test section. Add a `## ' + CFG.testProofHeadings[0] + '` section saying what you ran and what you saw.');",
+    "  else {",
+    "    const section = [];",
+    "    for (let i = start + 1; i < lines.length; i++) { const m = lines[i].match(/^(#{1,6})\\s+/); if (m && m[1].length <= level) break; section.push(lines[i]); }",
+    "    const text = section.join('\\n').replace(/<!--[\\s\\S]*?-->/g, '');",
+    "    const hasFence = /```[\\s\\S]{10,}?```/.test(text);",
+    "    const real = text.split(/\\r?\\n/).map(l => l.trim().replace(/^[-*]\\s*\\[[ xX]\\]\\s*/, '')).filter(l => l.length >= 12 && !/^(tested|works|done|ok|passed|yes)\\.?$/i.test(l) && !/describe how you tested|replace (this|with)/i.test(l));",
+    "    if (!hasFence && real.length === 0) failures.push('The test section exists but holds no real proof yet. Write the command you ran and its result, or `N/A: <reason>`.');",
+    "  }",
+    "}",
+    "",
+    "// 3) Checklist completeness.",
+    "if (CFG.requireChecklist) {",
+    "  const items = [...body.replace(/```[\\s\\S]*?```/g, '').matchAll(/^\\s*[-*]\\s*\\[([ xX])\\]\\s*(.*)$/gm)];",
+    "  const open = items.filter(m => m[1].toLowerCase() !== 'x' && !/^~~.+~~\\s*\\S/.test(m[2].trim()));",
+    "  if (open.length) failures.push('Unticked checklist item(s): ' + open.map(m => '\"' + m[2].trim() + '\"').join('; ') + '. Tick each, or strike through with a reason.');",
+    "}",
+    "",
+    "// 4) Title sanity.",
+    "if (CFG.requireTitleSanity) {",
+    "  const t = (pr.title || '').trim();",
+    "  if (t.length < 10) failures.push('The title is too short to review against. Say what changed and why.');",
+    "  else if (/^(update|create|delete|rename)\\s+\\S+\\.\\w+$/i.test(t)) failures.push('\"' + t + '\" is GitHub default title text. Replace it with what this PR does.');",
+    "  else if (/\\bwip\\b|do not merge/i.test(t) && !pr.draft) failures.push('Title still says WIP but the PR is ready for review. Remove the marker or convert back to draft.');",
+    "}",
+    "",
+    "// 5) Size advisory (never blocks).",
+    "if (CFG.sizeThreshold > 0) {",
+    "  const size = files.reduce((s, f) => s + f.additions + f.deletions, 0);",
+    "  if (size > CFG.sizeThreshold) notes.push('Advisory: ' + size + ' changed lines (threshold ' + CFG.sizeThreshold + '). Consider splitting — this never blocks merging.');",
+    "}",
+    "",
+    "// One deduped comment, updated in place — never a fresh comment per push.",
+    "const ok = failures.length === 0;",
+    "const commentBody = MARKER + '\\n## PR Gatekeeper: ' + (ok ? '✅ ready for review' : '🚧 not ready yet') + '\\n\\n' +",
+    "  (ok ? 'All enabled gates pass.' : failures.map(f => '- ❌ ' + f).join('\\n')) +",
+    "  (notes.length ? '\\n\\n' + notes.map(n => '- ℹ️ ' + n).join('\\n') : '') +",
+    "  '\\n\\n_Fix the items above and this comment updates itself. Exemptions: `' + CFG.skipLabel + '` label, bot authors, docs-only changes._';",
+    "try {",
+    "  const comments = await github.paginate(github.rest.issues.listComments, { owner: context.repo.owner, repo: context.repo.repo, issue_number: pr.number });",
+    "  const mine = comments.find(c => c.body && c.body.includes(MARKER));",
+    "  if (mine) await github.rest.issues.updateComment({ owner: context.repo.owner, repo: context.repo.repo, comment_id: mine.id, body: commentBody });",
+    "  else await github.rest.issues.createComment({ owner: context.repo.owner, repo: context.repo.repo, issue_number: pr.number, body: commentBody });",
+    "} catch (e) { core.warning('Could not post the gate comment: ' + e.message); }",
+    "",
+    "if (!ok) core.setFailed('PR Gatekeeper: ' + failures.length + ' gate(s) not met yet — see the PR comment.');",
+  ].join("\n");
+}
+
+function generateWorkflow(config) {
+  const cfg = Object.assign({}, DEFAULT_CONFIG, config || {});
+  const script = gateScript(cfg).split("\n").map((l) => (l ? "            " + l : "")).join("\n");
+  return [
+    "# PR Gatekeeper — generated by https://github.com/noctsaku/pr-gatekeeper",
+    "# Regenerate from the tool instead of editing by hand, so this gate and",
+    "# .github/pull_request_template.md always ask for the same things.",
+    "#",
+    "# SECURITY (read before changing): this workflow uses pull_request_target",
+    "# ONLY so it can comment on fork PRs. It must NEVER check out PR-head code",
+    "# and must never request contents: write — checking out untrusted fork code",
+    "# in a pull_request_target job is the classic \"pwn request\" and hands the",
+    "# fork author this repo's token. The gate reads API metadata only.",
+    "#",
+    "# Fail-open choice: if the linked-issue API lookup errors (GitHub outage),",
+    "# the gate warns and passes that one check instead of blocking every merge.",
+    "",
+    "name: PR Gatekeeper",
+    "",
+    "on:",
+    "  pull_request_target:",
+    "    types: [opened, edited, reopened, synchronize, labeled, unlabeled, ready_for_review]",
+    "",
+    "# Least privilege: no top-level grants; the one job gets only what it uses.",
+    "permissions: {}",
+    "",
+    "jobs:",
+    "  gatekeeper:",
+    "    name: PR Gatekeeper",
+    "    runs-on: ubuntu-latest",
+    "    timeout-minutes: 10",
+    "    permissions:",
+    "      pull-requests: write # post/update the single gate comment",
+    "      issues: read # resolve linked issues",
+    "    steps:",
+    "      # No actions/checkout step on purpose (see the security note above).",
+    "      - name: Run the gate",
+    "        uses: actions/github-script@" + GITHUB_SCRIPT_SHA + " # v7",
+    "        with:",
+    "          script: |",
+    script,
+    "",
+  ].join("\n");
+}
+
+function generateTemplate(config) {
+  const cfg = Object.assign({}, DEFAULT_CONFIG, config || {});
+  const parts = ["## What does this PR do?", "", "<!-- One or two sentences. Link the issue below with a closing keyword. -->", ""];
+  if (cfg.requireLinkedIssue) {
+    parts.push("Fixes #<!-- issue number -->", "");
+    parts.push(`<!-- No issue for this change? Apply the "${cfg.skipLabel}" label and say why here. Sidebar links do not count — the keyword must be in this description. -->`, "");
+  }
+  if (cfg.requireTestProof) {
+    parts.push("## " + cfg.testProofHeadings[0], "");
+    parts.push("<!-- Describe how you tested: the command you ran and what you saw. A pasted output block counts. \"N/A: <reason>\" is fine for docs-only changes. Empty sections fail the gate. -->", "");
+  }
+  if (cfg.requireChecklist) {
+    parts.push("## Checklist", "");
+    for (const item of cfg.checklistItems) parts.push("- [ ] " + item);
+    parts.push("", "<!-- Strike an item through with a reason if it truly does not apply: ~~item~~ reason. -->", "");
+  }
+  return parts.join("\n");
+}
+
+function generateSetupNote(config) {
+  const cfg = Object.assign({}, DEFAULT_CONFIG, config || {});
+  return [
+    "# PR Gatekeeper — setup",
+    "",
+    "Generated together with `.github/workflows/pr-gatekeeper.yml` and",
+    "`.github/pull_request_template.md` from one configuration, so the",
+    "template always asks for exactly what the gate enforces.",
+    "",
+    "## 1. Commit the two files",
+    "",
+    "- `.github/workflows/pr-gatekeeper.yml`",
+    "- `.github/pull_request_template.md`",
+    "",
+    "The workflow runs on `pull_request_target` only — committing it does",
+    "not trigger any run on push.",
+    "",
+    "## 2. Create the skip label",
+    "",
+    `Repo → Issues → Labels → New label: name \`${cfg.skipLabel}\`, any colour.`,
+    "Apply it to PRs that genuinely have no issue (typo fixes, dependency",
+    "bumps). The gate names the exemption in its comment — never a silent pass.",
+    "",
+    "## 3. Trial week, then make it required",
+    "",
+    "Run the gate as advisory for about a week. When the messages feel fair,",
+    "make it required: Repo → Settings → Branches → Branch protection rule",
+    "for your main branch → \"Require status checks to pass\" → add",
+    "**PR Gatekeeper**.",
+    "",
+    "## What the gate checks",
+    "",
+    cfg.requireLinkedIssue ? "- **Linked issue** — a closing keyword (`Fixes #123`) in the description, resolved via the GitHub API" + (cfg.requireOpenIssue ? ", and the issue must still be open." : ".") : "",
+    cfg.requireTestProof ? `- **Proof of testing** — a "${cfg.testProofHeadings[0]}" section with real content (command + result, output block, or \`N/A: <reason>\`). Bot authors and docs-only PRs are exempt, visibly.` : "",
+    cfg.requireChecklist ? "- **Checklist** — every template checkbox ticked, or struck through with a reason." : "",
+    cfg.requireTitleSanity ? "- **Title** — not GitHub's default text, no WIP marker on a ready PR, long enough to review against." : "",
+    cfg.sizeThreshold > 0 ? `- **Size** — advisory only above ${cfg.sizeThreshold} changed lines; never blocks.` : "",
+    "",
+    "## Safety notes",
+    "",
+    "- The workflow never checks out PR code and requests only",
+    "  `pull-requests: write` + `issues: read`. Keep it that way — see the",
+    "  pwn-request warning at the top of the workflow file.",
+    "- If GitHub's API is down, the linked-issue check warns and passes",
+    "  (fail-open) instead of blocking every merge.",
+    "- One comment per PR, updated in place. No comment spam on new pushes.",
+    "",
+    "To change any gate, regenerate all three files with PR Gatekeeper",
+    "(https://github.com/noctsaku/pr-gatekeeper) instead of editing one file.",
+    "",
+  ].filter((l) => l !== "").join("\n") + "\n";
+}
+
+function generatePack(config) {
+  return {
+    workflow: generateWorkflow(config),
+    template: generateTemplate(config),
+    setupNote: generateSetupNote(config),
+  };
+}
+
+// Built-in sample PRs for the demo + CLI.
+const SAMPLES = {
+  clean: {
+    title: "Fix login redirect loop on expired sessions",
+    body: "## What does this PR do?\n\nStops the redirect loop when a session expires mid-checkout.\n\nFixes #123\n\n## Test plan\n\nRan `npm test` — 48/48 pass. Manually expired a session cookie and confirmed a single redirect to /login with the return URL preserved.\n\n## Checklist\n\n- [x] I linked the issue this PR closes\n- [x] I described how I tested this change\n- [x] My change does not include secrets, tokens, or keystores\n",
+    labels: [], authorType: "human", prNumber: 124, isDraft: false,
+    files: [{ path: "src/auth/session.js", additions: 34, deletions: 12 }],
+    issueStates: { 123: "open" },
+  },
+  messy: {
+    title: "Update README.md",
+    body: "Some changes.\n\n```\nFixes #55\n```\n\n## Test plan\n\n<!-- Describe how you tested -->\n\n- [x] tested\n\n## Checklist\n\n- [ ] I linked the issue this PR closes\n- [x] I described how I tested this change\n",
+    labels: [], authorType: "human", prNumber: 56, isDraft: false,
+    files: [{ path: "src/payments.js", additions: 900, deletions: 400 }],
+  },
+};
+
+const $ = (id) => document.getElementById(id);
+let currentTab = "workflow";
+let currentPack = null;
+
+function readConfig() {
+  return Object.assign({}, DEFAULT_CONFIG, {
+    requireLinkedIssue: $("cfgLinked").checked,
+    requireOpenIssue: $("cfgOpen").checked,
+    requireTestProof: $("cfgTest").checked,
+    requireChecklist: $("cfgChecklist").checked,
+    requireTitleSanity: $("cfgTitle").checked,
+    skipLabel: $("cfgSkip").value.trim() || "no-issue",
+    sizeThreshold: parseInt($("cfgSize").value, 10) || 0,
+  });
+}
+
+function readFiles() {
+  return $("files").value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => {
+    const m = l.match(/^(\S+)(?:\s+\+(\d+))?(?:\s+-(\d+))?/);
+    return { path: m ? m[1] : l, additions: m && m[2] ? parseInt(m[2], 10) : 0, deletions: m && m[3] ? parseInt(m[3], 10) : 0 };
+  });
+}
+
+function judge() {
+  const pr = {
+    title: $("title").value,
+    body: $("body").value,
+    labels: $("labels").value.split(",").map((s) => s.trim()).filter(Boolean),
+    authorType: $("authorType").value,
+    prNumber: $("prNumber").value ? parseInt($("prNumber").value, 10) : null,
+    isDraft: $("isDraft").checked,
+    files: readFiles(),
+  };
+  const r = evaluatePR(pr, readConfig());
+  $("resultCard").style.display = "block";
+  const v = $("verdict");
+  v.className = "verdict " + r.verdict;
+  v.textContent = r.verdict === "pass" ? "✅ Ready for review — all enabled gates pass" : "🚧 Not ready yet — " + r.failedCount + " gate(s) to fix";
+  $("checks").innerHTML = r.checks.map((c) => {
+    const icon = c.status === "pass" ? "✅" : c.status === "warn" ? "ℹ️" : "❌";
+    return '<div class="check ' + c.status + '"><b>' + icon + " " + c.name + (c.exempt ? ' <span class="exempt">(exemption applied)</span>' : "") + "</b>" + c.message.replace(/</g, "&lt;") + "</div>";
+  }).join("");
+  $("exemptions").innerHTML = r.exemptions.length ? '<p class="exempt">Exemptions applied: ' + r.exemptions.join(" ") + "</p>" : "";
+  refreshPack();
+}
+
+function refreshPack() {
+  currentPack = generatePack(readConfig());
+  $("packOut").textContent = currentPack[currentTab];
+}
+
+function loadSample(s) {
+  $("title").value = s.title;
+  $("body").value = s.body;
+  $("labels").value = (s.labels || []).join(", ");
+  $("authorType").value = s.authorType || "human";
+  $("prNumber").value = s.prNumber || "";
+  $("isDraft").checked = Boolean(s.isDraft);
+  $("files").value = (s.files || []).map((f) => f.path + " +" + f.additions + " -" + f.deletions).join("\n");
+  judge();
+}
+
+$("run").addEventListener("click", judge);
+$("sampleClean").addEventListener("click", () => loadSample(SAMPLES.clean));
+$("sampleMessy").addEventListener("click", () => loadSample(SAMPLES.messy));
+document.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => { currentTab = b.dataset.tab; refreshPack(); }));
+["cfgLinked", "cfgOpen", "cfgTest", "cfgChecklist", "cfgTitle", "cfgSkip", "cfgSize"].forEach((id) => $(id).addEventListener("change", refreshPack));
+$("download").addEventListener("click", () => {
+  const names = { workflow: "pr-gatekeeper.yml", template: "pull_request_template.md", setupNote: "PR-GATEKEEPER.md" };
+  const blob = new Blob([currentPack[currentTab]], { type: "text/plain" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = names[currentTab];
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+$("copy").addEventListener("click", () => navigator.clipboard && navigator.clipboard.writeText(currentPack[currentTab]));
+
+loadSample(SAMPLES.clean);
+</script>
+</body>
+</html>
