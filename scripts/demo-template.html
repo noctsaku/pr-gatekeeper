@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PR Gatekeeper — template and gate that can never drift</title>
+<meta name="description" content="100% local PR gatekeeper for solo and small repos: one config generates your PR template, a safe pull_request_target gate workflow, and a simulator verdict — linked issue, real proof of testing, checklist, title sanity. Nothing leaves your browser.">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #0b1020; color: #e6e9f5; }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 28px 18px 60px; }
+  h1 { font-size: 30px; margin: 0 0 6px; }
+  .sub { color: #a7b0d0; margin: 0 0 18px; line-height: 1.5; }
+  .local { background: #0f2a1e; border: 1px solid #1f6f4a; color: #b9f0d4; border-radius: 10px; padding: 10px 14px; font-size: 14px; margin-bottom: 18px; }
+  .card { background: #121a33; border: 1px solid #24305a; border-radius: 14px; padding: 16px; margin-bottom: 16px; }
+  label { font-weight: 600; display: block; margin-bottom: 8px; }
+  textarea, input[type=text], input[type=number], select { width: 100%; background: #0b1020; color: #e6e9f5; border: 1px solid #2b3a6b; border-radius: 10px; padding: 10px; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+  textarea { min-height: 200px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 640px) { .grid { grid-template-columns: 1fr; } }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; align-items: center; }
+  button { background: #3b5bdb; color: #fff; border: 0; border-radius: 9px; padding: 10px 16px; font-weight: 600; cursor: pointer; }
+  button.secondary { background: #1c2747; color: #cdd6f4; border: 1px solid #2b3a6b; }
+  button:hover { filter: brightness(1.12); }
+  .toggles label { font-weight: 400; display: flex; gap: 8px; align-items: center; margin-bottom: 6px; font-size: 14px; }
+  .verdict { font-size: 18px; font-weight: 800; margin-bottom: 10px; }
+  .verdict.pass { color: #69db7c; } .verdict.fail { color: #ff8787; }
+  .check { border: 1px solid #24305a; border-left: 5px solid #3b5bdb; border-radius: 10px; padding: 10px 14px; margin-bottom: 8px; background: #0e1530; font-size: 14px; line-height: 1.5; }
+  .check.pass { border-left-color: #2f9e44; } .check.fail { border-left-color: #e0314f; } .check.warn { border-left-color: #d8c400; }
+  .check b { display: block; margin-bottom: 2px; }
+  .exempt { color: #ffd8a8; font-size: 13px; }
+  pre.out { background: #0b1020; border: 1px solid #2b3a6b; border-radius: 10px; padding: 12px; overflow-x: auto; font-size: 12.5px; line-height: 1.5; white-space: pre; max-height: 420px; overflow-y: auto; }
+  .tabs button { margin-right: 6px; }
+  footer { color: #8b96bd; font-size: 13px; margin-top: 26px; line-height: 1.6; }
+  footer a { color: #7aa2ff; }
+  code { background: #1c2747; padding: 1px 5px; border-radius: 5px; font-size: 12.5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🚪 PR Gatekeeper</h1>
+  <p class="sub">Most PR gates fail the same way: the <strong>template</strong> asks for one thing, the <strong>workflow</strong> enforces another, authors get failed for things nobody asked — and the gate gets deleted. PR Gatekeeper generates <strong>both from one config</strong>, plus a simulator so you can see exactly how any PR would be judged <em>before</em> the gate touches a real pull request. The gates: a linked open issue (resolved via the API, never a body regex alone), <strong>real proof of testing</strong> (an empty or placeholder test section fails), a completed checklist, and a sane title — with visible exemptions for bots, docs-only PRs, and a skip label.</p>
+  <div class="local">🔒 <strong>100% local.</strong> Your PR text is judged in this tab only — no uploads, no network calls with your content, no token input anywhere. The generated workflow reads API metadata only and never checks out PR code.</div>
+
+  <div class="card">
+    <label for="title">PR title</label>
+    <input type="text" id="title" placeholder="Fix login redirect loop on expired sessions">
+    <div style="height:12px"></div>
+    <label for="body">PR description (markdown)</label>
+    <textarea id="body" placeholder="Fixes #123&#10;&#10;## Test plan&#10;&#10;Ran npm test — 48/48 pass.&#10;&#10;## Checklist&#10;&#10;- [x] I linked the issue this PR closes"></textarea>
+    <div style="height:12px"></div>
+    <div class="grid">
+      <div><label for="labels">Labels (comma separated)</label><input type="text" id="labels" placeholder="bug, no-issue"></div>
+      <div><label for="files">Changed files, one per line as path +lines -lines</label><textarea id="files" style="min-height:64px" placeholder="src/auth.js +34 -12&#10;README.md +3 -1"></textarea></div>
+      <div><label for="authorType">Author</label><select id="authorType"><option value="human">Human</option><option value="bot">Bot (Dependabot / Renovate)</option></select></div>
+      <div><label for="prNumber">PR number (optional)</label><input type="number" id="prNumber" placeholder="124"></div>
+    </div>
+    <div class="row">
+      <button id="run">Judge this PR</button>
+      <button class="secondary" id="sampleClean">Sample: clean PR</button>
+      <button class="secondary" id="sampleMessy">Sample: messy PR</button>
+      <label style="font-weight:400;display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="isDraft"> Draft PR</label>
+    </div>
+  </div>
+
+  <div class="card">
+    <label>Gate configuration — one config drives the simulator, the workflow, and the template</label>
+    <div class="toggles">
+      <label><input type="checkbox" id="cfgLinked" checked> Require a linked issue (closing keyword in the description)</label>
+      <label><input type="checkbox" id="cfgOpen" checked> …and the linked issue must still be open (workflow verifies via API)</label>
+      <label><input type="checkbox" id="cfgTest" checked> Require real proof of testing (empty/placeholder test section fails)</label>
+      <label><input type="checkbox" id="cfgChecklist" checked> Require a completed checklist</label>
+      <label><input type="checkbox" id="cfgTitle" checked> Require a sane title (no GitHub defaults, no WIP on ready PRs)</label>
+    </div>
+    <div class="grid" style="margin-top:10px">
+      <div><label for="cfgSkip">Skip label name</label><input type="text" id="cfgSkip" value="no-issue"></div>
+      <div><label for="cfgSize">Size advisory threshold, changed lines (0 = off)</label><input type="number" id="cfgSize" value="800"></div>
+    </div>
+  </div>
+
+  <div class="card" id="resultCard" style="display:none">
+    <div class="verdict" id="verdict"></div>
+    <div id="checks"></div>
+    <div id="exemptions"></div>
+  </div>
+
+  <div class="card">
+    <label>Commit-ready pack (regenerated from the config above)</label>
+    <div class="row tabs">
+      <button class="secondary" data-tab="workflow">.github/workflows/pr-gatekeeper.yml</button>
+      <button class="secondary" data-tab="template">.github/pull_request_template.md</button>
+      <button class="secondary" data-tab="setupNote">PR-GATEKEEPER.md</button>
+    </div>
+    <pre class="out" id="packOut"></pre>
+    <div class="row">
+      <button id="download">Download this file</button>
+      <button class="secondary" id="copy">Copy</button>
+    </div>
+    <p class="sub" style="margin-top:10px">The workflow uses <code>pull_request_target</code> only so it can comment on fork PRs — it has <strong>no checkout step</strong> and requests only <code>pull-requests: write</code> + <code>issues: read</code>. Checking out PR-head code there would be the classic "pwn request"; the generated file carries that warning at the top. One deduped comment per PR, updated in place. If GitHub's API is down, the linked-issue check warns and passes instead of blocking every merge.</p>
+  </div>
+
+  <footer>
+    PR Gatekeeper covers the standard three-gate setup for solo and small repos. Need only the linked-issue check? <a href="https://github.com/nearform-actions/github-action-check-linked-issues">nearform's action</a> does that one job well. Need arbitrary custom rules in code? <a href="https://danger.systems/">Danger</a> is the right tool. PR Gatekeeper's one idea: the template, the gate, and the exemptions come from a single config, so they cannot drift. MIT licensed. Source + CLI: <a href="https://github.com/noctsaku/pr-gatekeeper">github.com/noctsaku/pr-gatekeeper</a>.
+  </footer>
+</div>
+
+<script>
+/*__PR_GATEKEEPER_CORE__*/
+
+const $ = (id) => document.getElementById(id);
+let currentTab = "workflow";
+let currentPack = null;
+
+function readConfig() {
+  return Object.assign({}, DEFAULT_CONFIG, {
+    requireLinkedIssue: $("cfgLinked").checked,
+    requireOpenIssue: $("cfgOpen").checked,
+    requireTestProof: $("cfgTest").checked,
+    requireChecklist: $("cfgChecklist").checked,
+    requireTitleSanity: $("cfgTitle").checked,
+    skipLabel: $("cfgSkip").value.trim() || "no-issue",
+    sizeThreshold: parseInt($("cfgSize").value, 10) || 0,
+  });
+}
+
+function readFiles() {
+  return $("files").value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => {
+    const m = l.match(/^(\S+)(?:\s+\+(\d+))?(?:\s+-(\d+))?/);
+    return { path: m ? m[1] : l, additions: m && m[2] ? parseInt(m[2], 10) : 0, deletions: m && m[3] ? parseInt(m[3], 10) : 0 };
+  });
+}
+
+function judge() {
+  const pr = {
+    title: $("title").value,
+    body: $("body").value,
+    labels: $("labels").value.split(",").map((s) => s.trim()).filter(Boolean),
+    authorType: $("authorType").value,
+    prNumber: $("prNumber").value ? parseInt($("prNumber").value, 10) : null,
+    isDraft: $("isDraft").checked,
+    files: readFiles(),
+  };
+  const r = evaluatePR(pr, readConfig());
+  $("resultCard").style.display = "block";
+  const v = $("verdict");
+  v.className = "verdict " + r.verdict;
+  v.textContent = r.verdict === "pass" ? "✅ Ready for review — all enabled gates pass" : "🚧 Not ready yet — " + r.failedCount + " gate(s) to fix";
+  $("checks").innerHTML = r.checks.map((c) => {
+    const icon = c.status === "pass" ? "✅" : c.status === "warn" ? "ℹ️" : "❌";
+    return '<div class="check ' + c.status + '"><b>' + icon + " " + c.name + (c.exempt ? ' <span class="exempt">(exemption applied)</span>' : "") + "</b>" + c.message.replace(/</g, "&lt;") + "</div>";
+  }).join("");
+  $("exemptions").innerHTML = r.exemptions.length ? '<p class="exempt">Exemptions applied: ' + r.exemptions.join(" ") + "</p>" : "";
+  refreshPack();
+}
+
+function refreshPack() {
+  currentPack = generatePack(readConfig());
+  $("packOut").textContent = currentPack[currentTab];
+}
+
+function loadSample(s) {
+  $("title").value = s.title;
+  $("body").value = s.body;
+  $("labels").value = (s.labels || []).join(", ");
+  $("authorType").value = s.authorType || "human";
+  $("prNumber").value = s.prNumber || "";
+  $("isDraft").checked = Boolean(s.isDraft);
+  $("files").value = (s.files || []).map((f) => f.path + " +" + f.additions + " -" + f.deletions).join("\n");
+  judge();
+}
+
+$("run").addEventListener("click", judge);
+$("sampleClean").addEventListener("click", () => loadSample(SAMPLES.clean));
+$("sampleMessy").addEventListener("click", () => loadSample(SAMPLES.messy));
+document.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => { currentTab = b.dataset.tab; refreshPack(); }));
+["cfgLinked", "cfgOpen", "cfgTest", "cfgChecklist", "cfgTitle", "cfgSkip", "cfgSize"].forEach((id) => $(id).addEventListener("change", refreshPack));
+$("download").addEventListener("click", () => {
+  const names = { workflow: "pr-gatekeeper.yml", template: "pull_request_template.md", setupNote: "PR-GATEKEEPER.md" };
+  const blob = new Blob([currentPack[currentTab]], { type: "text/plain" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = names[currentTab];
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+$("copy").addEventListener("click", () => navigator.clipboard && navigator.clipboard.writeText(currentPack[currentTab]));
+
+loadSample(SAMPLES.clean);
+</script>
+</body>
+</html>
